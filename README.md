@@ -171,6 +171,24 @@ will result in
 %{"yaml" => %{"foo" => %{"bar" => 42}, "baz" => %{"bar" => 42}}}
 ```
 
+### Limiting alias expansion
+
+Every alias (`*name`) copies the node of its anchor into the result. With nested anchors, a document of about 1 KiB can expand into billions of nodes and use up all the memory of the node (a "billion laughs" attack, [GHSA-598v-rvxm-fcp8](https://github.com/KamilLelonek/yaml-elixir/security/advisories/GHSA-598v-rvxm-fcp8)). To prevent this, every `read_*` function counts the nodes it builds and returns an error once the count passes a limit:
+
+```elixir
+YamlElixir.read_from_string(untrusted_yaml)
+{:error, %YamlElixir.ParsingError{type: :max_nodes_exceeded, message: "YAML document expands to more than 1000000 nodes, ..."}}
+```
+
+The default limit is 1,000,000 nodes or the size of the input in bytes, whichever is larger. A document without aliases has at most about one node for every two bytes of input, so it never reaches the default limit. Pass `max_nodes:` to set your own limit, or `max_nodes: :infinity` to turn it off for trusted input:
+
+```elixir
+YamlElixir.read_from_string(yaml, max_nodes: 10_000)
+YamlElixir.read_from_file(path, max_nodes: :infinity)
+```
+
+The limit applies to the whole input, so all documents read by `read_all_*` share it.
+
 ## Mix tasks
 
 Sometimes, you may want to use `yaml_elixir` in your `mix` tasks. To do that, you must ensure that the application has started.
