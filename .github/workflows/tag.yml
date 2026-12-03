@@ -7,6 +7,9 @@ on:
 
 permissions:
   contents: write
+  # A tag pushed with GITHUB_TOKEN does not start other workflows, so this
+  # workflow starts the publish workflow itself (workflow_dispatch is allowed).
+  actions: write
 
 jobs:
   tag:
@@ -17,6 +20,7 @@ jobs:
           fetch-depth: 0
 
       - name: Tag if version is newer than latest tag
+        id: tag
         run: |
           CURRENT=$(grep '^  @version "' mix.exs | sed 's/.*"\(.*\)".*/\1/')
           LATEST_TAG=$(git tag --list 'v*' --sort=-version:refname | head -1 | sed 's/^v//')
@@ -40,3 +44,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag "v$CURRENT"
           git push origin "v$CURRENT"
+          echo "created=v$CURRENT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the new tag to Hex
+        if: steps.tag.outputs.created != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.created }}
+        run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
