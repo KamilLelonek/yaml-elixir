@@ -23,7 +23,6 @@ defmodule YamlElixir.Mapper do
     yaml
     |> _to_map(options)
     |> extract_map(options)
-    |> maybe_merge_anchors(options)
   end
 
   defp put_node_budget(options) do
@@ -64,8 +63,14 @@ defmodule YamlElixir.Mapper do
   defp node_to_map({:yamerl_seq, :yamerl_node_seq, _tag, _loc, seq, _n}, options),
     do: Enum.map(seq, &_to_map(&1, options))
 
-  defp node_to_map({:yamerl_map, :yamerl_node_map, _tag, _loc, map_tuples}, options),
-    do: _tuples_to_map(map_tuples, empty_container(options), options)
+  defp node_to_map({:yamerl_map, :yamerl_node_map, _tag, _loc, map_tuples}, options) do
+    if Keyword.get(options, :merge_anchors) == true and
+         Keyword.get(options, :maps_as_keywords) != true do
+      tuples_to_merged_map(map_tuples, %{}, %{}, options)
+    else
+      _tuples_to_map(map_tuples, empty_container(options), options)
+    end
+  end
 
   defp node_to_map({:yaml_elixir_keyword_list, _module, _tag, _loc, tuples}, options) do
     tuples
@@ -90,26 +95,12 @@ defmodule YamlElixir.Mapper do
 
   defp to_keyword_list(keyword_list), do: keyword_list
 
-  defp _tuples_to_map([], map, _options), do: map
+  defp _tuples_to_map(tuples, map, options) do
+    aggregator = maps_aggregator(options)
 
-  defp _tuples_to_map([{key, val} | rest], map, options) do
-    agregator_module = maps_aggregator(options)
-
-    case key do
-      {:yamerl_seq, :yamerl_node_seq, _tag, _log, _seq, _n} ->
-        _tuples_to_map(
-          rest,
-          agregator_module.(map, _to_map(key, options), _to_map(val, options)),
-          options
-        )
-
-      {_yamler_element, _yamler_node_element, _tag, _log, name} ->
-        _tuples_to_map(
-          rest,
-          agregator_module.(map, key_for(name, options), _to_map(val, options)),
-          options
-        )
-    end
+    Enum.reduce(tuples, map, fn {key, val}, acc ->
+      aggregator.(acc, tuple_key(key, options), _to_map(val, options))
+    end)
   end
 
   defp key_for(<<?:, name::binary>> = original_name, options) do
@@ -118,7 +109,6 @@ defmodule YamlElixir.Mapper do
     |> maybe_atom(name, original_name)
   end
 
-  defp key_for("<<", _options), do: "<<#{System.unique_integer([:positive, :monotonic])}"
   defp key_for(name, _options), do: name
 
   defp maybe_atom(true, name, _original_name), do: String.to_atom(name)
@@ -143,23 +133,56 @@ defmodule YamlElixir.Mapper do
     end
   end
 
-  defp maybe_merge_anchors(value, options) do
-    with true <- Keyword.get(options, :merge_anchors) do
-      merge_anchors(value)
-    else
-      _ -> value
-    end
+  defp tuples_to_merged_map([], inherited, explicit, _options),
+    do: Map.merge(inherited, explicit)
+
+  defp tuples_to_merged_map(
+         [{{:yamerl_str, _node_mod, _tag, _loc, "<<"}, val} | rest],
+         inherited,
+         explicit,
+         options
+       ) do
+    inherited = merge_anchor_value(_to_map(val, options), inherited)
+    tuples_to_merged_map(rest, inherited, explicit, options)
   end
 
-  defp merge_anchors(value) when is_list(value), do: Enum.map(value, &merge_anchors/1)
+  defp tuples_to_merged_map([{key, val} | rest], inherited, explicit, options) do
+    resolved_key = tuple_key(key, options)
 
-  defp merge_anchors(map) when is_map(map) do
-    map
-    |> Enum.reduce(%{}, fn
-      {<<"<<", _::binary>>, v}, acc -> acc |> Map.merge(v)
-      {k, v}, acc -> acc |> Map.put(k, merge_anchors(v))
-    end)
+    explicit =
+      if Map.has_key?(explicit, resolved_key) do
+        explicit
+      else
+        Map.put(explicit, resolved_key, _to_map(val, options))
+      end
+
+    tuples_to_merged_map(rest, inherited, explicit, options)
   end
 
-  defp merge_anchors(val), do: val
+  defp tuple_key({:yamerl_seq, :yamerl_node_seq, _tag, _loc, _seq, _n} = key, options),
+    do: _to_map(key, options)
+
+  defp tuple_key({_yamler_element, _yamler_node_element, _tag, _loc, name}, options),
+    do: key_for(name, options)
+
+  defp merge_anchor_value(merge, inherited) when is_map(merge) do
+    # Earlier merge keys and mappings take precedence over later ones.
+    Map.merge(merge, inherited)
+  end
+
+  defp merge_anchor_value(merge, inherited) when is_list(merge) do
+    Enum.reduce(merge, inherited, &merge_mapping/2)
+  end
+
+  defp merge_anchor_value(_other, _inherited) do
+    raise YamlElixir.ParsingError,
+      message: "expected merge anchor value to be a map or list of maps"
+  end
+
+  defp merge_mapping(mapping, acc) when is_map(mapping), do: Map.merge(mapping, acc)
+
+  defp merge_mapping(_other, _acc) do
+    raise YamlElixir.ParsingError,
+      message: "expected merge anchor value to be a map"
+  end
 end

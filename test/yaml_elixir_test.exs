@@ -338,6 +338,78 @@ defmodule YamlElixirTest do
     )
   end
 
+  test "explicit keys always win over merge anchors regardless of map size or order" do
+    extra_keys = Enum.map_join(1..40, "\n", &"  k#{&1}: #{&1}")
+
+    yaml = """
+    defaults: &defaults
+      role: admin
+      k1: 999
+      k40: 999
+    user:
+      <<: *defaults
+      role: viewer
+    #{extra_keys}
+    """
+
+    {:ok, result} = YamlElixir.read_from_string(yaml, merge_anchors: true)
+    assert result["user"]["role"] == "viewer"
+    assert result["user"]["k1"] == 1
+    assert result["user"]["k40"] == 40
+
+    yaml_after = """
+    defaults: &defaults
+      role: admin
+    user:
+      role: viewer
+      <<: *defaults
+    """
+
+    {:ok, result_after} = YamlElixir.read_from_string(yaml_after, merge_anchors: true)
+    assert result_after["user"]["role"] == "viewer"
+  end
+
+  test "does not treat keys starting with << as merge keys or corrupt literal <<" do
+    yaml = """
+    data:
+      "<<injected":
+        admin: true
+      "<<":
+        plain: true
+    """
+
+    assert {:ok, %{"data" => %{"<<injected" => %{"admin" => true}, "<<" => %{"plain" => true}}}} ==
+             YamlElixir.read_from_string(yaml)
+
+    {:ok, merged} = YamlElixir.read_from_string(yaml, merge_anchors: true)
+    assert merged["data"] == %{"<<injected" => %{"admin" => true}, "plain" => true}
+    refute Map.has_key?(merged["data"], "admin")
+  end
+
+  test "merges a sequence of anchor mappings with earlier entries taking precedence" do
+    yaml = """
+    a: &a
+      x: 1
+      y: 1
+    b: &b
+      y: 2
+      z: 2
+    c:
+      <<: [*a, *b]
+      z: 3
+    """
+
+    assert {:ok,
+            %{
+              "a" => %{"x" => 1, "y" => 1},
+              "b" => %{"y" => 2, "z" => 2},
+              "c" => %{"x" => 1, "y" => 1, "z" => 3}
+            }} == YamlElixir.read_from_string(yaml, merge_anchors: true)
+
+    assert {:error, %YamlElixir.ParsingError{}} =
+             YamlElixir.read_from_string("c:\n  <<: not_a_map", merge_anchors: true)
+  end
+
   test "should merge complex anchors" do
     assert_parse_file(
       "anchors",
