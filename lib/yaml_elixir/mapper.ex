@@ -142,7 +142,8 @@ defmodule YamlElixir.Mapper do
          explicit,
          options
        ) do
-    inherited = merge_anchor_value(_to_map(val, options), inherited)
+    # A later merge key overrides an earlier one.
+    inherited = Map.merge(inherited, merge_value(_to_map(val, options)))
     tuples_to_merged_map(rest, inherited, explicit, options)
   end
 
@@ -165,17 +166,15 @@ defmodule YamlElixir.Mapper do
   defp tuple_key({_yamler_element, _yamler_node_element, _tag, _loc, name}, options),
     do: key_for(name, options)
 
-  defp merge_anchor_value(merge, inherited) when is_map(merge) do
-    # Earlier merge keys and mappings take precedence over later ones.
-    Map.merge(merge, inherited)
-  end
+  defp merge_value(mapping) when is_map(mapping), do: mapping
 
-  defp merge_anchor_value(merge, inherited) when is_list(merge) do
-    Enum.reduce(merge, inherited, &merge_mapping/2)
-  end
+  # Within one sequence, earlier mappings take precedence over later ones.
+  defp merge_value(mappings) when is_list(mappings),
+    do: Enum.reduce(mappings, %{}, &merge_mapping/2)
 
-  defp merge_anchor_value(_other, _inherited) do
+  defp merge_value(_other) do
     raise YamlElixir.ParsingError,
+      type: :invalid_merge_value,
       message: "expected merge anchor value to be a map or list of maps"
   end
 
@@ -183,6 +182,7 @@ defmodule YamlElixir.Mapper do
 
   defp merge_mapping(_other, _acc) do
     raise YamlElixir.ParsingError,
+      type: :invalid_merge_value,
       message: "expected merge anchor value to be a map"
   end
 end

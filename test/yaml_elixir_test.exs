@@ -405,9 +405,71 @@ defmodule YamlElixirTest do
               "b" => %{"y" => 2, "z" => 2},
               "c" => %{"x" => 1, "y" => 1, "z" => 3}
             }} == YamlElixir.read_from_string(yaml, merge_anchors: true)
+  end
 
-    assert {:error, %YamlElixir.ParsingError{}} =
+  test "a later merge key overrides an earlier one, including a later sequence" do
+    yaml = """
+    a: &a
+      x: 1
+    b: &b
+      x: 2
+      y: 2
+    c: &c
+      x: 3
+      y: 3
+      z: 3
+    repeated:
+      <<: *a
+      <<: *b
+    later_sequence:
+      <<: *a
+      <<: [*b, *c]
+    """
+
+    {:ok, result} = YamlElixir.read_from_string(yaml, merge_anchors: true)
+    assert result["repeated"] == %{"x" => 2, "y" => 2}
+    assert result["later_sequence"] == %{"x" => 2, "y" => 2, "z" => 3}
+  end
+
+  test "explicit keys override merged ones and the first repeated explicit key wins" do
+    yaml = """
+    a: &a
+      x: 1
+      y: 1
+    c:
+      x: 2
+      <<: *a
+      x: 3
+    """
+
+    {:ok, result} = YamlElixir.read_from_string(yaml, merge_anchors: true)
+    assert result["c"] == %{"x" => 2, "y" => 1}
+  end
+
+  test "resolves chained merges without leaving merge keys behind" do
+    yaml = """
+    base: &base
+      x: 1
+    mid: &mid
+      <<: *base
+      y: 2
+    child:
+      <<: *mid
+      z: 3
+    """
+
+    {:ok, result} = YamlElixir.read_from_string(yaml, merge_anchors: true)
+    assert result["child"] == %{"x" => 1, "y" => 2, "z" => 3}
+  end
+
+  test "rejects merge values that are not mappings" do
+    assert {:error, %YamlElixir.ParsingError{type: :invalid_merge_value}} =
              YamlElixir.read_from_string("c:\n  <<: not_a_map", merge_anchors: true)
+
+    assert {:error, %YamlElixir.ParsingError{type: :invalid_merge_value}} =
+             YamlElixir.read_from_string("a: &a\n  x: 1\nc:\n  <<: [*a, 1]",
+               merge_anchors: true
+             )
   end
 
   test "should merge complex anchors" do
