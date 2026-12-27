@@ -46,7 +46,8 @@ defmodule YamlElixir do
     do: do_read(:string, string, Keyword.put(options, :one_result, true))
 
   defp do_read(type, source, options) do
-    validate_max_nodes!(options)
+    validate_limit!(options, :max_nodes)
+    validate_limit!(options, :max_scalar_bytes)
     safe_read(type, source, options)
   end
 
@@ -66,8 +67,8 @@ defmodule YamlElixir do
       {:error, %YamlElixir.ParsingError{message: "malformed yaml"}}
   end
 
-  defp validate_max_nodes!(options) do
-    case Keyword.fetch(options, :max_nodes) do
+  defp validate_limit!(options, name) do
+    case Keyword.fetch(options, name) do
       :error ->
         :ok
 
@@ -79,16 +80,20 @@ defmodule YamlElixir do
 
       {:ok, other} ->
         raise ArgumentError,
-              "expected :max_nodes to be a positive integer or :infinity, got: #{inspect(other)}"
+              "expected #{inspect(name)} to be a positive integer or :infinity, got: #{inspect(other)}"
     end
   end
 
   # Without aliases a document has at most about one node for every two bytes
   # of input, so the default limit grows with the input and only alias
-  # expansion can reach it.
-  defp put_default_max_nodes(options, type, source) do
-    default = max(Mapper.default_max_nodes(), input_size(type, source))
-    Keyword.put_new(options, :max_nodes, default)
+  # expansion can reach it. A decoded scalar takes at most 1.5 times its bytes
+  # in the input, so twice the input size is safe for the scalar limit.
+  defp put_default_limits(options, type, source) do
+    size = input_size(type, source)
+
+    options
+    |> Keyword.put_new(:max_nodes, max(Mapper.default_max_nodes(), size))
+    |> Keyword.put_new(:max_scalar_bytes, max(Mapper.default_max_scalar_bytes(), 2 * size))
   end
 
   defp input_size(:string, string) when is_binary(string), do: byte_size(string)
@@ -106,7 +111,7 @@ defmodule YamlElixir do
     ensure_yamerl_started()
 
     options
-    |> put_default_max_nodes(type, source)
+    |> put_default_limits(type, source)
     |> merge_options()
     |> read(type, source)
   end

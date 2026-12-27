@@ -8,11 +8,22 @@ defmodule YamlElixir.Mapper do
   @default_max_nodes 1_000_000
   @budget_key :__yaml_elixir_node_budget__
 
+  # A long scalar counts as one node per alias but is copied or hashed in full.
+  @default_max_scalar_bytes 64_000_000
+  @scalar_budget_key :__yaml_elixir_scalar_budget__
+
   @doc false
   def default_max_nodes, do: @default_max_nodes
 
+  @doc false
+  def default_max_scalar_bytes, do: @default_max_scalar_bytes
+
   def process(yaml, options) do
-    options = put_node_budget(options)
+    options =
+      options
+      |> put_budget(@budget_key, :max_nodes, @default_max_nodes)
+      |> put_budget(@scalar_budget_key, :max_scalar_bytes, @default_max_scalar_bytes)
+
     do_process(yaml, options)
   end
 
@@ -25,10 +36,10 @@ defmodule YamlElixir.Mapper do
     |> extract_map(options)
   end
 
-  defp put_node_budget(options) do
-    case Keyword.get(options, :max_nodes, @default_max_nodes) do
-      :infinity -> Keyword.put(options, @budget_key, nil)
-      limit -> Keyword.put(options, @budget_key, {:counters.new(1, []), limit})
+  defp put_budget(options, budget_key, option, default) do
+    case Keyword.get(options, option, default) do
+      :infinity -> Keyword.put(options, budget_key, nil)
+      limit -> Keyword.put(options, budget_key, {:counters.new(1, []), limit})
     end
   end
 
@@ -52,6 +63,31 @@ defmodule YamlElixir.Mapper do
         :ok
     end
   end
+
+  defp count_scalar(scalar, options) do
+    case Keyword.fetch!(options, @scalar_budget_key) do
+      nil ->
+        :ok
+
+      {counter, limit} ->
+        :counters.add(counter, 1, scalar_bytes(scalar))
+
+        if :counters.get(counter, 1) > limit do
+          raise YamlElixir.ParsingError,
+            type: :max_scalar_bytes_exceeded,
+            message:
+              "strings and integers of the YAML document expand to more than #{limit} bytes, " <>
+                "probably through aliases of a long value; " <>
+                "if you trust the input, raise the limit with the :max_scalar_bytes option"
+        end
+
+        :ok
+    end
+  end
+
+  defp scalar_bytes(scalar) when is_binary(scalar), do: byte_size(scalar)
+  defp scalar_bytes(scalar) when is_integer(scalar), do: :erlang.external_size(scalar)
+  defp scalar_bytes(_scalar), do: 0
 
   defp _to_map(node, options) do
     count_node(options)
@@ -81,12 +117,18 @@ defmodule YamlElixir.Mapper do
   defp node_to_map(
          {:yamerl_str, :yamerl_node_str, _tag, _loc, <<?:, _::binary>> = element},
          options
-       ),
-       do: key_for(element, options)
+       ) do
+    count_scalar(element, options)
+    key_for(element, options)
+  end
 
   defp node_to_map({:yamerl_null, :yamerl_node_null, _tag, _loc}, _options), do: nil
   defp node_to_map({:yamerl_null, :yamerl_node_null_json, _tag, _loc}, _options), do: nil
-  defp node_to_map({_yamler_element, _yamler_node_element, _tag, _loc, elem}, _options), do: elem
+
+  defp node_to_map({_yamler_element, _yamler_node_element, _tag, _loc, elem}, options) do
+    count_scalar(elem, options)
+    elem
+  end
 
   defp to_keyword_list(map) when is_map(map) do
     for {key, value} <- map,
@@ -163,8 +205,16 @@ defmodule YamlElixir.Mapper do
   defp tuple_key({:yamerl_seq, :yamerl_node_seq, _tag, _loc, _seq, _n} = key, options),
     do: _to_map(key, options)
 
-  defp tuple_key({_yamler_element, _yamler_node_element, _tag, _loc, name}, options),
-    do: key_for(name, options)
+  # A raw mapping as the key would skip the limits, and hashing it walks its
+  # aliased nodes as a tree.
+  defp tuple_key({collection, _module, _tag, _loc, _pairs} = key, options)
+       when collection in [:yamerl_map, :yaml_elixir_keyword_list],
+       do: _to_map(key, options)
+
+  defp tuple_key({_yamler_element, _yamler_node_element, _tag, _loc, name}, options) do
+    count_scalar(name, options)
+    key_for(name, options)
+  end
 
   defp merge_value(mapping) when is_map(mapping), do: mapping
 
