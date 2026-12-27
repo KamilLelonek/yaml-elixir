@@ -187,7 +187,13 @@ YamlElixir.read_from_string(yaml, max_nodes: 10_000)
 YamlElixir.read_from_file(path, max_nodes: :infinity)
 ```
 
-The limit applies to the whole input, so all documents read by `read_all_*` share it.
+A second limit, `max_scalar_bytes:`, caps the total size of all strings and integers in the result, because one long value repeated through aliases is only one node each time. The default is 64,000,000 bytes or twice the size of the input, whichever is larger, so a document without aliases never reaches it. Past the limit the error has the type `:max_scalar_bytes_exceeded`. It takes a number or `:infinity`, like `max_nodes:`:
+
+```elixir
+YamlElixir.read_from_string(yaml, max_scalar_bytes: 1_000_000)
+```
+
+Both limits include mappings and sequences used as keys, and apply to the whole input, so all documents read by `read_all_*` share them.
 
 ## Mix tasks
 

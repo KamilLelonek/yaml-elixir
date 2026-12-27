@@ -2,7 +2,7 @@ defmodule YamlElixir.Mixfile do
   use Mix.Project
 
   @source_url "https://github.com/KamilLelonek/yaml-elixir"
-  @version "2.13.1"
+  @version "2.14.0"
 
   def project do
     [

@@ -132,6 +132,20 @@ defmodule YamlElixirTest do
     assert_parse_string(yaml, %{["a", "b"] => [1, 2], ["c", "d"] => [3, 4], ["e"] => 5})
   end
 
+  test "should parse mappings used as keys" do
+    yaml = """
+    ? {a: 1, b: [x]}
+    : 1
+    ? [{c: d}]
+    : 2
+    """
+
+    assert_parse_string(yaml, %{%{"a" => 1, "b" => ["x"]} => 1, [%{"c" => "d"}] => 2})
+
+    assert YamlElixir.read_from_string!("? {a: 1}\n: v", maps_as_keywords: true) ==
+             [{[{"a", 1}], "v"}]
+  end
+
   test "should parse flat json string" do
     json = """
       {
